@@ -2,7 +2,6 @@ package download
 
 import (
 	"context"
-	"dai/internal/ffmpeg"
 	"errors"
 	"fmt"
 	"os"
@@ -29,7 +28,7 @@ func TestPlaylistFailureQuotesRemoteTitle(test *testing.T) {
 
 	provider := &parallelProvider{identifiers: []string{remoteTitle}}
 	streams := &parallelStreams{}
-	converter := conversionAdapter(func(context.Context, progress.Logger, ffmpeg.Input, string) error {
+	converter := conversionAdapter(func(context.Context, progress.Logger, hls.Segments, string) error {
 		return errors.New(parallelFailureMessage)
 	})
 	logger := &fixtureLogger{}
@@ -128,12 +127,8 @@ type parallelArtifact struct {
 	identifier string
 }
 
-func (artifact *parallelArtifact) Files() []string {
-	return []string{artifact.identifier}
-}
-
-func (*parallelArtifact) Duration() float64 {
-	return fixtureDurationSeconds
+func (artifact *parallelArtifact) Segments() hls.Segments {
+	return hls.Segments{{Path: artifact.identifier, Duration: fixtureDurationSeconds}}
 }
 
 func (artifact *parallelArtifact) Close() error {
@@ -151,10 +146,10 @@ type parallelConverter struct {
 func (converter *parallelConverter) Convert(
 	operationContext context.Context,
 	logger progress.Logger,
-	input ffmpeg.Input,
+	input hls.Segments,
 	output string,
 ) error {
-	identifier := input.Files[0]
+	identifier := input[0].Path
 
 	logger.UpdateWithSuffix(parallelConverting)
 

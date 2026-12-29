@@ -14,6 +14,7 @@ import (
 )
 
 const (
+	discontinuityTag  = "#EXT-X-DISCONTINUITY"
 	endListTag        = "#EXT-X-ENDLIST"
 	keyTag            = "#EXT-X-KEY:"
 	methodAttribute   = "METHOD"
@@ -144,7 +145,10 @@ func parseSegmentMetas(body string, baseURL *url.URL, filePrefix string) ([]segm
 
 	waitingForURI, ended := false, false
 
-	var duration float64
+	var (
+		duration      float64
+		discontinuity bool
+	)
 
 	for _, line := range lines[1:] {
 		line = strings.TrimSpace(line)
@@ -168,6 +172,11 @@ func parseSegmentMetas(body string, baseURL *url.URL, filePrefix string) ([]segm
 
 			waitingForURI = true
 
+			continue
+		}
+
+		if line == discontinuityTag {
+			discontinuity = true
 			continue
 		}
 
@@ -222,8 +231,16 @@ func parseSegmentMetas(body string, baseURL *url.URL, filePrefix string) ([]segm
 		}
 
 		segmentIndex := len(segments)
-		segments = append(segments, segmentMeta{duration: duration, index: segmentIndex, link: resolved.String(), fileName: filePrefix + mediaSegmentSeparator + strconv.Itoa(segmentIndex) + mediaSegmentExtension})
+		filename := filePrefix + mediaSegmentSeparator + strconv.Itoa(segmentIndex) + mediaSegmentExtension
+		segments = append(segments, segmentMeta{
+			discontinuity: discontinuity,
+			duration:      duration,
+			index:         segmentIndex,
+			link:          resolved.String(),
+			fileName:      filename,
+		})
 		waitingForURI = false
+		discontinuity = false
 	}
 
 	if waitingForURI || !ended {

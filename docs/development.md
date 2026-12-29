@@ -6,7 +6,9 @@ The test suite covers parsing, retries, cancellation, worker limits, immediate
 slot reuse, shutdown, output collisions, concurrent publication, progress rows,
 playlist recovery, quoted remote titles in errors, and exclusive-rename fallback
 publication. Local FFmpeg fixtures also test a truncated, packet-aligned segment
-served with a successful HTTP response. Both HLS parsers have fuzz targets.
+served with a successful HTTP response. The [timing regression test](../internal/ffmpeg/timing_integration_test.go)
+downloads a generated HLS fixture over local HTTP, then checks every audio and
+video presentation interval in the MP4. Both HLS parsers have fuzz targets.
 Dependencies are injected so failure paths can run against local HTTP fixtures and process doubles.
 
 ```sh
@@ -33,5 +35,5 @@ Live tests are opt-in: `make e2e-single`, `make e2e-playlist` (one video worker)
 the single-video and sequential-playlist tests. `make test-all` runs every suite,
 including live tests, and stops on failure.
 
-Local fixtures do not establish live Rutube compatibility. Live checksum tests
-have not been rerun against the current implementation.
+The live checksums cover the selected Rutube sources and the reference FFmpeg
+build. Local fixtures remain independent of Rutube availability.

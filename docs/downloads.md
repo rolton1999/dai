@@ -2,6 +2,17 @@
 
 [Back to the README](../README.md)
 
+DAI produces one MP4 per video without re-encoding. For multiple segments,
+FFmpeg reads a temporary local HLS playlist so audio and video keep their
+timing across segment boundaries. The playlist preserves segment durations and
+discontinuity markers and references only downloaded files. DAI removes it
+and the segments after conversion. A single segment goes directly to FFmpeg.
+DAI checks for 188-byte MPEG-TS packet alignment and an initial sync byte.
+
+Existing MP4s keep their original timestamps. To replace a video with audible
+or visible pauses at segment boundaries, download it again into a new directory
+or use `--overwrite`. Playlist resume reuses verified completed files.
+
 Each MP4 is validated with FFprobe before atomic publication. Failed segments or
 FFmpeg input/conversion errors fail the operation. Ctrl-C or the first failure
 stops further scheduling and cancels active work; workers finish cleanup before
