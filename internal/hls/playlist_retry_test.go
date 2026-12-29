@@ -82,7 +82,7 @@ func TestMediaPlaylistRetriesInterruptedBody(test *testing.T) {
 			})
 		}
 
-		if err != nil || attempts != 2 || len(artifact.Files()) == 0 {
+		if err != nil || attempts != 2 || len(artifact.Segments()) == 0 {
 			test.Fatalf("files=%v attempts=%d error=%v", artifact, attempts, err)
 		}
 	})

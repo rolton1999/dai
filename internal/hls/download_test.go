@@ -83,12 +83,14 @@ func TestDownloadTSFilesRequestsOnlySegments(test *testing.T) {
 				fixtureFirstSegmentBody,
 				fixtureSecondSegmentBody,
 			}
-			if len(artifact.Files()) != len(expectedBodies) {
-				test.Fatalf("expected %d segments, got %d", len(expectedBodies), len(artifact.Files()))
+			segments := artifact.Segments()
+
+			if len(segments) != len(expectedBodies) {
+				test.Fatalf("expected %d segments, got %d", len(expectedBodies), len(segments))
 			}
 
-			for segmentIndex, fileName := range artifact.Files() {
-				body, err := os.ReadFile(fileName)
+			for segmentIndex, segment := range segments {
+				body, err := os.ReadFile(segment.Path)
 				if err != nil {
 					test.Fatal(err)
 				}
@@ -162,12 +164,14 @@ func TestDownloadTSFilesRecoversInterruptedSegment(test *testing.T) {
 			fixtureFirstSegmentBody,
 			fixtureSecondSegmentBody,
 		}
-		if len(artifact.Files()) != len(expectedBodies) {
-			test.Fatalf("expected %d complete segments, got %d", len(expectedBodies), len(artifact.Files()))
+		segments := artifact.Segments()
+
+		if len(segments) != len(expectedBodies) {
+			test.Fatalf("expected %d complete segments, got %d", len(expectedBodies), len(segments))
 		}
 
-		for segmentIndex, fileName := range artifact.Files() {
-			body, err := os.ReadFile(fileName)
+		for segmentIndex, segment := range segments {
+			body, err := os.ReadFile(segment.Path)
 			if err != nil || string(body) != expectedBodies[segmentIndex] {
 				test.Fatalf("segment %d retained partial data: %q, error %v", segmentIndex, body, err)
 			}

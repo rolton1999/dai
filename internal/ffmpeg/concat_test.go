@@ -2,6 +2,7 @@ package ffmpeg
 
 import (
 	"context"
+	"dai/internal/hls"
 	"errors"
 	"fmt"
 	"math"
@@ -13,6 +14,19 @@ import (
 	"testing/synctest"
 	"time"
 )
+
+func fixtureSegments(path string) hls.Segments {
+	const halfSecond = 0.5
+	return hls.Segments{{Path: path, Duration: halfSecond}, {Path: path, Duration: halfSecond}}
+}
+
+func writeFixtureSegment(path string) error {
+	var packet [transportPacketSize]byte
+
+	packet[0] = transportSyncByte
+
+	return os.WriteFile(path, packet[:], fixturePermission)
+}
 
 func TestConversionRejectsShortOutputAndInvalidExpectedDuration(test *testing.T) {
 	const (
@@ -27,14 +41,14 @@ func TestConversionRejectsShortOutputAndInvalidExpectedDuration(test *testing.T)
 			segment := filepath.Join(directory, fixtureSegment)
 			result := filepath.Join(directory, fixtureResult)
 
-			if err := os.WriteFile(segment, []byte(fixtureData), fixturePermission); err != nil {
+			if err := writeFixtureSegment(segment); err != nil {
 				test.Fatal(err)
 			}
 
 			runner := &fixtureRunner{}
 			converter := New(runner)
 			logger := &conversionLogger{}
-			input := Input{Files: []string{segment}, ExpectedDuration: expected}
+			input := hls.Segments{{Path: segment, Duration: expected}}
 
 			err := converter.Convert(test.Context(), logger, input, result)
 			if expected == toleratedExpectedDuration {
@@ -90,7 +104,7 @@ func TestConversionReservesStagingWithoutOverwritingAnotherConversion(test *test
 	segment := filepath.Join(directory, fixtureSegment)
 	output := filepath.Join(directory, fixtureResult)
 
-	if err := os.WriteFile(segment, []byte(fixtureData), fixturePermission); err != nil {
+	if err := writeFixtureSegment(segment); err != nil {
 		test.Fatal(err)
 	}
 
@@ -109,7 +123,7 @@ func TestConversionReservesStagingWithoutOverwritingAnotherConversion(test *test
 		workers.Wait()
 	})
 	workers.Go(func() {
-		results <- converter.Convert(operationContext, logger, Input{Files: []string{segment}, ExpectedDuration: fixtureDurationSeconds}, output)
+		results <- converter.Convert(operationContext, logger, fixtureSegments(segment), output)
 	})
 
 	select {
@@ -121,7 +135,7 @@ func TestConversionReservesStagingWithoutOverwritingAnotherConversion(test *test
 	competitorRunner := &fixtureRunner{}
 	competitor := New(competitorRunner)
 
-	err := competitor.Convert(operationContext, logger, Input{Files: []string{segment}, ExpectedDuration: fixtureDurationSeconds}, output)
+	err := competitor.Convert(operationContext, logger, fixtureSegments(segment), output)
 	if err == nil || competitorRunner.manifest != "" {
 		test.Fatalf(unexpectedCompetitor, err)
 	}
@@ -165,8 +179,8 @@ const (
 	concatTestMissingDiagnostic                    = "missing diagnostic: %v"
 	concatTestInputWasRemoved                      = "input was removed"
 	concatTestManifestRemained                     = "manifest remained: %v"
-	concatTestEscapedQuote                         = `'\''`
-	concatTestUnescapedManifest                    = "unescaped manifest: %q"
+	concatTestInvalidManifest                      = "invalid local playlist: %q"
+	fixturePlaylist                                = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:1\n#EXTINF:0.500000,\nsegment's.ts\n#EXTINF:0.500000,\nsegment's.ts\n#EXT-X-ENDLIST\n"
 	concatTestPartialOutputRemained                = "partial output remained: %v"
 	concatTestAcceptedExistingOutput               = "accepted existing output"
 	concatTestExistingOutputChanged                = "existing output changed: %q %v"
@@ -258,7 +272,7 @@ func TestConversionFailureAndOwnership(test *testing.T) {
 			segment := filepath.Join(directory, fixtureSegment)
 			result := filepath.Join(directory, fixtureResult)
 
-			if err := os.WriteFile(segment, []byte(fixtureData), fixturePermission); err != nil {
+			if err := writeFixtureSegment(segment); err != nil {
 				test.Fatal(err)
 			}
 
@@ -267,7 +281,7 @@ func TestConversionFailureAndOwnership(test *testing.T) {
 			converter := New(runner)
 			logger := &conversionLogger{}
 
-			err := converter.Convert(context.Background(), logger, Input{Files: []string{segment}, ExpectedDuration: fixtureDurationSeconds}, result)
+			err := converter.Convert(context.Background(), logger, fixtureSegments(segment), result)
 			if (err == nil) != (mode == concatTestSuccess) {
 				test.Fatalf(concatTestUnexpectedConversionResult, err)
 			}
@@ -284,8 +298,8 @@ func TestConversionFailureAndOwnership(test *testing.T) {
 				test.Fatalf(concatTestManifestRemained, err)
 			}
 
-			if !strings.Contains(runner.manifestBody, concatTestEscapedQuote) {
-				test.Fatalf(concatTestUnescapedManifest, runner.manifestBody)
+			if runner.manifestBody != fixturePlaylist {
+				test.Fatalf(concatTestInvalidManifest, runner.manifestBody)
 			}
 
 			_, statErr := os.Stat(result)
@@ -306,7 +320,7 @@ func TestConversionPreservesExistingOutput(test *testing.T) {
 	converter := New(runner)
 
 	logger := &conversionLogger{}
-	if err := converter.Convert(context.Background(), logger, Input{Files: []string{result}, ExpectedDuration: fixtureDurationSeconds}, result); err == nil {
+	if err := converter.Convert(context.Background(), logger, fixtureSegments(result), result); err == nil {
 		test.Fatal(concatTestAcceptedExistingOutput)
 	}
 
@@ -326,7 +340,7 @@ func TestConcurrentConversionsUseSeparateManifests(test *testing.T) {
 	directory := test.TempDir()
 
 	segment := filepath.Join(directory, fixtureSegment)
-	if err := os.WriteFile(segment, []byte(fixtureData), fixturePermission); err != nil {
+	if err := writeFixtureSegment(segment); err != nil {
 		test.Fatal(err)
 	}
 
@@ -340,7 +354,7 @@ func TestConcurrentConversionsUseSeparateManifests(test *testing.T) {
 
 			converter := New(runner)
 			logger := &conversionLogger{}
-			err := converter.Convert(context.Background(), logger, Input{Files: []string{segment}, ExpectedDuration: fixtureDurationSeconds}, result)
+			err := converter.Convert(context.Background(), logger, fixtureSegments(segment), result)
 
 			manifests <- runner.manifest
 
@@ -393,7 +407,7 @@ func TestConversionRejectsInvalidOutputs(test *testing.T) {
 			segment := filepath.Join(directory, fixtureSegment)
 			result := filepath.Join(directory, fixtureResult)
 
-			if err := os.WriteFile(segment, []byte(fixtureData), fixturePermission); err != nil {
+			if err := writeFixtureSegment(segment); err != nil {
 				test.Fatal(err)
 			}
 
@@ -401,7 +415,7 @@ func TestConversionRejectsInvalidOutputs(test *testing.T) {
 			converter := New(runner)
 
 			logger := &conversionLogger{}
-			if err := converter.Convert(test.Context(), logger, Input{Files: []string{segment}, ExpectedDuration: fixtureDurationSeconds}, result); err == nil {
+			if err := converter.Convert(test.Context(), logger, fixtureSegments(segment), result); err == nil {
 				test.Fatalf(conversionInvalidProbeMessage, err)
 			}
 
@@ -419,7 +433,7 @@ func TestConversionHonorsDeadline(test *testing.T) {
 		segment := filepath.Join(directory, fixtureSegment)
 		result := filepath.Join(directory, fixtureResult)
 
-		if err := os.WriteFile(segment, []byte(fixtureData), fixturePermission); err != nil {
+		if err := writeFixtureSegment(segment); err != nil {
 			test.Fatal(err)
 		}
 
@@ -430,7 +444,7 @@ func TestConversionHonorsDeadline(test *testing.T) {
 		operationContext, cancel := context.WithTimeout(test.Context(), conversionFixtureTimeout)
 		defer cancel()
 
-		if err := converter.Convert(operationContext, logger, Input{Files: []string{segment}, ExpectedDuration: fixtureDurationSeconds}, result); !errors.Is(err, context.DeadlineExceeded) {
+		if err := converter.Convert(operationContext, logger, fixtureSegments(segment), result); !errors.Is(err, context.DeadlineExceeded) {
 			test.Fatalf(conversionTimeoutMessage, err)
 		}
 
@@ -450,7 +464,7 @@ func TestConversionCanceledBeforeStarting(test *testing.T) {
 	logger := &conversionLogger{}
 
 	result := filepath.Join(test.TempDir(), fixtureResult)
-	if err := converter.Convert(operationContext, logger, Input{}, result); !errors.Is(err, context.Canceled) || runner.manifest != "" {
+	if err := converter.Convert(operationContext, logger, nil, result); !errors.Is(err, context.Canceled) || runner.manifest != "" {
 		test.Fatalf(conversionPreCanceledMessage, err)
 	}
 }

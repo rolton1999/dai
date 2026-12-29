@@ -322,7 +322,7 @@ func (service *serviceImpl) download(
 
 	staging := filepath.Join(workspace, stagingFilename)
 
-	input := ffmpeg.Input{Files: artifact.Files(), ExpectedDuration: artifact.Duration()}
+	input := artifact.Segments()
 	if err := service.converter.Convert(operationContext, logger, input, staging); err != nil {
 		return err
 	}

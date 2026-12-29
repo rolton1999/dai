@@ -43,6 +43,15 @@ The script never generates or updates reference checksums. Use the same FFmpeg
 build as the reference: different muxer versions or upstream re-encoding can
 change full-file checksums. An empty reference file fails before downloading.
 
-The initial references use FFmpeg 9.0.2. During manual reference capture, the output
-path was made absolute for the playlist title beginning with `6:57`. The CLI now also passes an absolute output path so FFmpeg does not interpret
-`6:57` as a protocol. The E2E script itself contains no filename workaround.
+The current references use FFmpeg 9.0.2 and include the corrected HLS segment
+timing. The MP4 checksum covers container timestamps as well as encoded data.
+When updating references, use `make test-integration` to check timestamp spacing.
+For a timing-only change, compare the encoded streams of the previous and new
+downloads with the following command on each file.
+
+```sh
+ffmpeg -v error -i video.mp4 -map 0:v:0 -map 0:a:0 -c copy -f streamhash -hash sha256 -
+```
+
+Matching stream hashes can coexist with different MP4 checksums. Stream hashes
+alone cannot detect timing regressions, so E2E checks the complete files.

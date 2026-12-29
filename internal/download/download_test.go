@@ -2,7 +2,6 @@ package download
 
 import (
 	"context"
-	"dai/internal/ffmpeg"
 	"errors"
 	"io"
 	"net/http"
@@ -128,29 +127,29 @@ func TestDownloadOwnsTemporaryFilesThroughConversion(test *testing.T) {
 			convert := func(
 				_ context.Context,
 				_ progress.Logger,
-				input ffmpeg.Input,
+				input hls.Segments,
 				output string,
 			) error {
 				conversions++
 
-				if input.ExpectedDuration != fixtureDurationSeconds {
-					test.Fatalf(unexpectedExpectedDurationFormat, input.ExpectedDuration)
+				if input.Duration() != fixtureDurationSeconds {
+					test.Fatalf(unexpectedExpectedDurationFormat, input.Duration())
 				}
 
-				if len(input.Files) != 1 {
-					test.Fatalf(unexpectedFilesFormat, input.Files)
+				if len(input) != 1 {
+					test.Fatalf(unexpectedFilesFormat, input)
 				}
 
 				if filepath.Base(output) != stagingFilename {
 					test.Fatalf(unexpectedOutputFormat, output)
 				}
 
-				body, err := os.ReadFile(input.Files[0])
+				body, err := os.ReadFile(input[0].Path)
 				if err != nil || string(body) != fixtureSegmentBody {
 					test.Fatalf(unexpectedInputFormat, body, err)
 				}
 
-				extraPath := filepath.Join(filepath.Dir(input.Files[0]), fixtureConversionExtra)
+				extraPath := filepath.Join(filepath.Dir(input[0].Path), fixtureConversionExtra)
 				if err := os.WriteFile(extraPath, []byte(fixtureSegmentBody), fixturePermissions); err != nil {
 					test.Fatal(err)
 				}
@@ -219,14 +218,14 @@ func TestDownloadOwnsTemporaryFilesThroughConversion(test *testing.T) {
 type conversionAdapter func(
 	context.Context,
 	progress.Logger,
-	ffmpeg.Input,
+	hls.Segments,
 	string,
 ) error
 
 func (convert conversionAdapter) Convert(
 	operationContext context.Context,
 	logger progress.Logger,
-	input ffmpeg.Input,
+	input hls.Segments,
 	output string,
 ) error {
 	return convert(operationContext, logger, input, output)

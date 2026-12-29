@@ -2,6 +2,7 @@ package ffmpeg
 
 import (
 	"context"
+	"dai/internal/hls"
 	"dai/internal/progress"
 	"encoding/json"
 	"errors"
@@ -15,28 +16,27 @@ import (
 )
 
 const (
-	noStdinFlag          = "-nostdin"
-	overwriteStagingFlag = "-y"
-	failOnErrorFlag      = "-xerror"
-	inputFormatFlag      = "-f"
-	concatFormat         = "concat"
-	concatSafetyFlag     = "-safe"
-	allowAbsolutePaths   = "0"
-	inputFlag            = "-i"
-	codecFlag            = "-c"
-	copyCodec            = "copy"
-	audioFilterFlag      = "-bsf:a"
-	aacBitstreamFilter   = "aac_adtstoasc"
-	verbosityFlag        = "-v"
-	errorVerbosity       = "error"
-	probeEntriesFlag     = "-show_entries"
-	probeEntries         = "format=format_name,duration:stream=codec_type"
-	probeFormatFlag      = "-of"
-	probeJSONFormat      = "json"
-	manifestEntryFormat  = "file '%s'\n"
-	lineBreaks           = "\r\n"
-	concatQuote          = "'"
-	escapedConcatQuote   = "'\\''"
+	noStdinFlag           = "-nostdin"
+	overwriteStagingFlag  = "-y"
+	failOnErrorFlag       = "-xerror"
+	inputFormatFlag       = "-f"
+	hlsFormat             = "hls"
+	transportFormat       = "mpegts"
+	protocolWhitelistFlag = "-protocol_whitelist"
+	localProtocol         = "file"
+	transportPacketSize   = 188
+	transportSyncByte     = 0x47
+	inputFlag             = "-i"
+	codecFlag             = "-c"
+	copyCodec             = "copy"
+	audioFilterFlag       = "-bsf:a"
+	aacBitstreamFilter    = "aac_adtstoasc"
+	verbosityFlag         = "-v"
+	errorVerbosity        = "error"
+	probeEntriesFlag      = "-show_entries"
+	probeEntries          = "format=format_name,duration:stream=codec_type"
+	probeFormatFlag       = "-of"
+	probeJSONFormat       = "json"
 )
 
 const (
@@ -55,7 +55,7 @@ const (
 	cannotConvertAnEmptySegmentListMessage    = "cannot convert an empty segment list"
 	conversionDestinationAlreadyExistsMessage = "conversion destination already exists"
 	missingOrEmptySegmentMessage              = "missing or empty segment"
-	segmentPathContainsANewlineMessage        = "segment path contains a newline"
+	invalidTransportSegmentFormat             = "invalid MPEG-TS segment: %q"
 	ffmpegDidNotProduceOutputFormat           = "FFmpeg did not produce output: %w"
 	ffmpegProducedAnEmptyOutputMessage        = "FFmpeg produced an empty output"
 	cannotValidateMP4Format                   = "cannot validate MP4: %w: %s"
@@ -66,7 +66,7 @@ const (
 const (
 	conversionTimeout = 3 * time.Minute
 	probeTimeout      = 30 * time.Second
-	manifestPattern   = ".concat-*.txt"
+	manifestPattern   = ".dai-*.m3u8"
 	conversionMessage = " ~ converting"
 	ffmpegName        = "ffmpeg"
 	ffprobeName       = "ffprobe"
@@ -76,19 +76,13 @@ type processRunner interface {
 	Run(context.Context, string, []string) ([]byte, error)
 }
 
-type Input struct {
-	Files []string
-	// ExpectedDuration is the sum of advertised HLS segment durations in seconds.
-	ExpectedDuration float64
-}
-
 // Convert writes a validated MP4 to a new staging path in a caller-owned
 // directory. The caller publishes the file only after Convert succeeds.
 type Converter interface {
 	Convert(
 		context.Context,
 		progress.Logger,
-		Input,
+		hls.Segments,
 		string,
 	) error
 }
@@ -108,7 +102,7 @@ type converterImpl struct {
 func (converter *converterImpl) Convert(
 	operationContext context.Context,
 	logger progress.Logger,
-	input Input,
+	segments hls.Segments,
 	resultName string,
 ) (resultError error) {
 	if err := operationContext.Err(); err != nil {
@@ -118,11 +112,12 @@ func (converter *converterImpl) Convert(
 	operationContext, cancel := context.WithTimeout(operationContext, conversionTimeout)
 	defer cancel()
 
-	if input.ExpectedDuration <= 0 || math.IsNaN(input.ExpectedDuration) || math.IsInf(input.ExpectedDuration, 0) {
+	expectedDuration := segments.Duration()
+	if expectedDuration <= 0 || math.IsNaN(expectedDuration) || math.IsInf(expectedDuration, 0) {
 		return errors.New(invalidExpectedDurationMessage)
 	}
 
-	resultPath, err := validateConversionInputs(input.Files, resultName)
+	resultPath, err := validateConversionInputs(operationContext, segments, resultName)
 	if err != nil {
 		return err
 	}
@@ -143,21 +138,30 @@ func (converter *converterImpl) Convert(
 		return err
 	}
 
-	manifestPath, err := createConcatManifest(input.Files)
-	if err != nil {
-		return err
+	// A single TS needs no playlist. Forcing MPEG-TS also handles segments
+	// too short for reliable format detection by the HLS demuxer.
+	inputPath := segments[0].Path
+	inputFormat := transportFormat
+
+	if len(segments) > 1 {
+		inputPath, err = createLocalPlaylist(segments)
+		if err != nil {
+			return err
+		}
+
+		defer func() {
+			resultError = errors.Join(resultError, os.Remove(inputPath))
+		}()
+
+		inputFormat = hlsFormat
 	}
 
-	defer func() {
-		resultError = errors.Join(resultError, os.Remove(manifestPath))
-	}()
-
-	arguments := conversionArguments(manifestPath, resultPath)
+	arguments := conversionArguments(inputFormat, inputPath, resultPath)
 	if err := converter.convert(operationContext, logger, arguments); err != nil {
 		return err
 	}
 
-	if err := converter.validateOutput(operationContext, resultPath, input.ExpectedDuration); err != nil {
+	if err := converter.validateOutput(operationContext, resultPath, expectedDuration); err != nil {
 		return err
 	}
 
@@ -242,7 +246,7 @@ func containsMP4Format(formats string) bool {
 	return false
 }
 
-func validateConversionInputs(segments []string, resultName string) (string, error) {
+func validateConversionInputs(operationContext context.Context, segments hls.Segments, resultName string) (string, error) {
 	if len(segments) == 0 {
 		return "", errors.New(cannotConvertAnEmptySegmentListMessage)
 	}
@@ -259,69 +263,74 @@ func validateConversionInputs(segments []string, resultName string) (string, err
 	}
 
 	for _, segment := range segments {
-		info, err := os.Stat(segment)
-		if err != nil {
+		if err := operationContext.Err(); err != nil {
 			return "", err
 		}
 
-		if !info.Mode().IsRegular() || info.Size() == 0 {
-			return "", errors.New(missingOrEmptySegmentMessage)
+		if err := validateTransportStream(segment.Path); err != nil {
+			return "", err
 		}
 	}
 
 	return resultPath, nil
 }
 
-func createConcatManifest(segments []string) (manifestPath string, resultError error) {
-	manifest, err := os.CreateTemp(filepath.Dir(segments[0]), manifestPattern)
+// The HLS demuxer can silently skip a corrupt trailing segment even with -xerror.
+func validateTransportStream(path string) error {
+	info, err := os.Lstat(path)
 	if err != nil {
-		return "", err
-	}
-
-	defer func() {
-		_ = manifest.Close()
-		if resultError != nil {
-			resultError = errors.Join(resultError, os.Remove(manifest.Name()))
-		}
-	}()
-
-	if err := writeConcatManifest(manifest, segments); err != nil {
-		return "", err
-	}
-
-	return manifest.Name(), nil
-}
-
-func writeConcatManifest(manifest *os.File, segments []string) error {
-	for _, segment := range segments {
-		absolute, err := filepath.Abs(segment)
-		if err != nil {
-			return err
-		}
-
-		if strings.ContainsAny(absolute, lineBreaks) {
-			return errors.New(segmentPathContainsANewlineMessage)
-		}
-
-		escaped := strings.ReplaceAll(absolute, concatQuote, escapedConcatQuote)
-		if _, err := fmt.Fprintf(manifest, manifestEntryFormat, escaped); err != nil {
-			return err
-		}
-	}
-
-	if err := manifest.Close(); err != nil {
 		return err
+	}
+
+	if !info.Mode().IsRegular() || info.Size() == 0 {
+		return errors.New(missingOrEmptySegmentMessage)
+	}
+
+	if info.Size()%transportPacketSize != 0 {
+		return fmt.Errorf(invalidTransportSegmentFormat, path)
+	}
+
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+
+	var header [1]byte
+
+	_, readError := file.ReadAt(header[:], 0)
+	if err := errors.Join(readError, file.Close()); err != nil {
+		return err
+	}
+
+	if header[0] != transportSyncByte {
+		return fmt.Errorf(invalidTransportSegmentFormat, path)
 	}
 
 	return nil
 }
 
-func conversionArguments(manifestPath string, stagedPath string) []string {
+func createLocalPlaylist(segments hls.Segments) (string, error) {
+	directory := filepath.Dir(segments[0].Path)
+
+	manifest, err := os.CreateTemp(directory, manifestPattern)
+	if err != nil {
+		return "", err
+	}
+
+	writeError := segments.WritePlaylist(manifest)
+	if err := errors.Join(writeError, manifest.Close()); err != nil {
+		return "", errors.Join(err, os.Remove(manifest.Name()))
+	}
+
+	return manifest.Name(), nil
+}
+
+func conversionArguments(inputFormat string, inputPath string, stagedPath string) []string {
 	return []string{
 		noStdinFlag, overwriteStagingFlag, failOnErrorFlag,
-		inputFormatFlag, concatFormat,
-		concatSafetyFlag, allowAbsolutePaths,
-		inputFlag, manifestPath,
+		protocolWhitelistFlag, localProtocol,
+		inputFormatFlag, inputFormat,
+		inputFlag, inputPath,
 		codecFlag, copyCodec,
 		audioFilterFlag, aacBitstreamFilter,
 		stagedPath,

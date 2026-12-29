@@ -21,8 +21,7 @@ const (
 
 // The caller owns a successful artifact and must close it after conversion.
 type Artifact interface {
-	Files() []string
-	Duration() float64
+	Segments() Segments
 	Close() error
 }
 
@@ -65,7 +64,7 @@ func downloadTSFiles(
 	produceStage := newProduceStage(segmentMetas)
 
 	loadStage := newLoadStage(httpClient)
-	consumeStage, listOfFiles := newConsumeStage(logger, len(segmentMetas))
+	consumeStage, segments := newConsumeStage(logger, len(segmentMetas))
 
 	downloadPipeline := pipeline.NewPipeline[segmentMeta]()
 	downloadPipeline.AppendProducer(produceStage)
@@ -76,28 +75,18 @@ func downloadTSFiles(
 		return nil, err
 	}
 
-	var duration float64
-	for _, segment := range segmentMetas {
-		duration += segment.duration
-	}
-
 	downloadSucceeded = true
 
-	return &artifact{directory: directoryName, files: listOfFiles, duration: duration}, nil
+	return &artifact{directory: directoryName, segments: segments}, nil
 }
 
 type artifact struct {
-	duration  float64
 	directory string
-	files     []string
+	segments  Segments
 }
 
-func (download *artifact) Files() []string {
-	return append([]string(nil), download.files...)
-}
-
-func (download *artifact) Duration() float64 {
-	return download.duration
+func (download *artifact) Segments() Segments {
+	return append(Segments(nil), download.segments...)
 }
 
 func (download *artifact) Close() error {
@@ -105,10 +94,11 @@ func (download *artifact) Close() error {
 }
 
 type segmentMeta struct {
-	duration float64
-	index    int
-	link     string
-	fileName string
+	duration      float64
+	discontinuity bool
+	index         int
+	link          string
+	fileName      string
 }
 
 func newProduceStage(segmentMetas []segmentMeta) pipeline.ProduceStage[segmentMeta] {
@@ -136,15 +126,19 @@ func newLoadStage(httpClient client.StreamingClient) pipeline.ProcessStage[segme
 	})
 }
 
-func newConsumeStage(logger progress.Logger, segmentCount int) (pipeline.FinalizeStage[segmentMeta], []string) {
+func newConsumeStage(logger progress.Logger, segmentCount int) (pipeline.FinalizeStage[segmentMeta], Segments) {
 	completedSegmentCount := 0
-	listOfFiles := make([]string, segmentCount)
+	segments := make(Segments, segmentCount)
 
 	return pipeline.NewFinalizeStage(func(_ context.Context, meta segmentMeta) error {
-		listOfFiles[meta.index] = meta.fileName
+		segments[meta.index] = Segment{
+			Path:          meta.fileName,
+			Duration:      meta.duration,
+			Discontinuity: meta.discontinuity,
+		}
 		completedSegmentCount++
-		logger.UpdateWithSuffix(fmt.Sprintf(loadingProgressFormat, progressPercent*completedSegmentCount/len(listOfFiles)))
+		logger.UpdateWithSuffix(fmt.Sprintf(loadingProgressFormat, progressPercent*completedSegmentCount/len(segments)))
 
 		return nil
-	}), listOfFiles
+	}), segments
 }

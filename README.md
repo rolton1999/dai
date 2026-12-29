@@ -58,12 +58,16 @@ make e2e-playlist-parallel  # Live playlist, four video workers
 make e2e-playlist-resume    # Live playlist recovery across two runs
 ```
 
+`make test-integration` generates a local HLS video and checks the spacing of
+audio and video timestamps across segment boundaries in the resulting MP4.
+
 `make e2e` runs all four live tests. They require network access, FFmpeg, FFprobe,
 and `shasum`, and use isolated temporary directories. Outputs must match the
-committed reference checksums; a different FFmpeg build or upstream re-encoding
-can change them. See [E2E requirements and checksums](tests/e2e/README.md).
+committed reference checksums. These cover the entire MP4, including timestamps.
+The references were captured using FFmpeg 9.0.2. Different muxer versions or
+upstream re-encoding can change them. See [E2E requirements and checksums](tests/e2e/README.md).
 
-CI runs lint and race-enabled unit tests. Live Rutube checksum tests are opt-in
-and have not been rerun against the current implementation.
+CI runs lint and race-enabled unit tests. The opt-in Rutube tests cover one
+video and one playlist. They do not verify playback in individual media players.
 
 [Testing and development](docs/development.md) · [Concurrency design](docs/concurrency.md)

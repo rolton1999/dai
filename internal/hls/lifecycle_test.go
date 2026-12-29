@@ -104,17 +104,17 @@ func TestArtifactOrderingProgressAndCleanup(test *testing.T) {
 				}
 			})
 
-			if math.Abs(artifact.Duration()-fixture.duration) > durationComparisonTolerance {
-				test.Fatalf(unexpectedDurationFormat, artifact.Duration(), fixture.duration)
+			segments := artifact.Segments()
+			if math.Abs(segments.Duration()-fixture.duration) > durationComparisonTolerance {
+				test.Fatalf(unexpectedDurationFormat, segments.Duration(), fixture.duration)
 			}
 
-			files := artifact.Files()
-			if len(files) != len(fixture.bodies) {
-				test.Fatalf(unexpectedSegmentsFormat, files, err)
+			if len(segments) != len(fixture.bodies) {
+				test.Fatalf(unexpectedSegmentsFormat, segments, err)
 			}
 
-			for index, filename := range files {
-				body, err := os.ReadFile(filename)
+			for index, segment := range segments {
+				body, err := os.ReadFile(segment.Path)
 				if err != nil || string(body) != fixture.bodies[index] {
 					test.Fatalf(unexpectedSegmentFormat, index, body, err)
 				}
@@ -124,10 +124,10 @@ func TestArtifactOrderingProgressAndCleanup(test *testing.T) {
 				test.Fatalf(unexpectedProgressFormat, logger.suffixes, fixture.progress)
 			}
 
-			directory := filepath.Dir(files[0])
+			directory := filepath.Dir(segments[0].Path)
 
-			files[0] = unrelatedPath
-			if artifact.Files()[0] == unrelatedPath {
+			segments[0].Path = unrelatedPath
+			if artifact.Segments()[0].Path == unrelatedPath {
 				test.Fatal(artifactMutatedMessage)
 			}
 

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"dai/internal/ffmpeg"
+	"dai/internal/hls"
 )
 
 const (
@@ -47,15 +48,18 @@ func TestConcatRejectsCorruptSegmentsAfterValidInput(test *testing.T) {
 				test.Fatal(err)
 			}
 
-			segments := []string{goodSegment, badSegment}
+			good := hls.Segment{Path: goodSegment, Duration: fixtureDurationSeconds}
+			bad := hls.Segment{Path: badSegment, Duration: fixtureDurationSeconds}
+
+			segments := hls.Segments{good, bad}
 			if position == corruptMiddleCase {
-				segments = append(segments, goodSegment)
+				segments = append(segments, good)
 			}
 
 			converter := ffmpeg.New(nil)
 
 			logger := &fixtureLogger{}
-			if err := converter.Convert(operationContext, logger, ffmpeg.Input{Files: segments, ExpectedDuration: fixtureDurationSeconds}, output); err == nil {
+			if err := converter.Convert(operationContext, logger, segments, output); err == nil {
 				test.Fatal(fixtureFalseSuccessError)
 			}
 
@@ -85,6 +89,8 @@ const (
 	fixturePlainOutput       = "video.mp4"
 	fixtureColonOutput       = "6:57 video.mp4"
 	fixtureHyphenOutput      = "-video.mp4"
+	fixturePacketSize        = 188
+	fixtureSyncByte          = 0x47
 	fixtureInvalidData       = "invalid transport stream"
 	fixturePermissions       = 0o600
 	fixtureGenerateArguments = "-hide_banner -loglevel error -f lavfi -i color=c=black:s=16x16:r=1 -t 1 -c:v mpeg2video -f mpegts"
@@ -135,7 +141,7 @@ func TestConcatAcceptsColonAndOptionLikeOutputNames(test *testing.T) {
 			converter := ffmpeg.New(nil)
 
 			logger := &fixtureLogger{}
-			if err := converter.Convert(operationContext, logger, ffmpeg.Input{Files: []string{segment}, ExpectedDuration: fixtureDurationSeconds}, name); err != nil {
+			if err := converter.Convert(operationContext, logger, hls.Segments{{Path: segment, Duration: fixtureDurationSeconds}}, name); err != nil {
 				test.Fatal(err)
 			}
 
@@ -158,7 +164,12 @@ func TestConcatIncludesDiagnosticsAndDoesNotReportSuccessOnFailure(test *testing
 	test.Chdir(workspace)
 
 	segment := filepath.Join(workspace, fixtureSegmentName)
-	if err := os.WriteFile(segment, []byte(fixtureInvalidData), fixturePermissions); err != nil {
+
+	var packet [fixturePacketSize]byte
+
+	packet[0] = fixtureSyncByte
+
+	if err := os.WriteFile(segment, packet[:], fixturePermissions); err != nil {
 		test.Fatal(err)
 	}
 
@@ -169,7 +180,7 @@ func TestConcatIncludesDiagnosticsAndDoesNotReportSuccessOnFailure(test *testing
 
 	converter := ffmpeg.New(nil)
 
-	err := converter.Convert(operationContext, logger, ffmpeg.Input{Files: []string{segment}, ExpectedDuration: fixtureDurationSeconds}, fixturePlainOutput)
+	err := converter.Convert(operationContext, logger, hls.Segments{{Path: segment, Duration: fixtureDurationSeconds}}, fixturePlainOutput)
 	if err == nil || !strings.Contains(err.Error(), fixtureSegmentName) {
 		test.Fatalf(fixtureDiagnosticsError, err)
 	}
